@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    
+    <!-- iOS 홈 화면 추가 시 네이티브 앱처럼 보이게 하는 설정 (PWA) -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <!-- 상단 상태바 색상을 앱 배경에 맞게 어둡게/투명하게 처리 -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <!-- 홈 화면에 추가될 때 기본으로 뜰 앱 이름 -->
+    <meta name="apple-mobile-web-app-title" content="관절각도기">
+    <!-- 안드로이드 등 기타 모바일 기기용 -->
+    <meta name="mobile-web-app-capable" content="yes">
+    
+    <!-- 홈 화면 아이콘 (별도 이미지 파일 없이 자체 내장된 SVG 아이콘) -->
+    <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'><rect width='256' height='256' fill='%231a1a1a'/><path d='M224,128a96,96,0,0,1-96,96H128A96,96,0,0,1,32,128' fill='none' stroke='%23eab308' stroke-linecap='round' stroke-linejoin='round' stroke-width='16'/><circle cx='128' cy='128' r='12' fill='%23ffffff'/><circle cx='48' cy='128' r='12' fill='%23ffffff'/><circle cx='208' cy='128' r='12' fill='%23ffffff'/><line x1='128' y1='128' x2='48' y2='128' fill='none' stroke='%23ffffff' stroke-linecap='round' stroke-linejoin='round' stroke-width='8'/><line x1='128' y1='128' x2='208' y2='128' fill='none' stroke='%23ffffff' stroke-linecap='round' stroke-linejoin='round' stroke-width='8'/></svg>">
+
+    <title>관절 각도 측정기 (Joint Angle Measure)</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Phosphor Icons (for clean UI icons) -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    <style>
+        /* 기본 터치 액션 방지 (드래그 시 화면 스크롤 방지용) */
+        body {
+            touch-action: none;
+            overflow: hidden;
+            background-color: #1a1a1a;
+            color: white;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+        /* 캔버스 컨테이너 반응형 설정 */
+        #canvas-container {
+            width: 100%;
+            height: calc(100vh - 100px); /* 하단 바 높이 제외 */
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            position: relative;
+        }
+        canvas {
+            max-width: 100%;
+            max-height: 100%;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
+            /* 터치 시 하이라이트 방지 */
+            -webkit-tap-highlight-color: transparent; 
+        }
+        /* 둥근 버튼 공통 스타일 */
+        .icon-btn {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            width: 50px;
+            height: 50px;
+            border-radius: 50%;
+            background-color: rgba(255, 255, 255, 0.1);
+            border: 2px solid rgba(255, 255, 255, 0.8);
+            color: white;
+            font-size: 24px;
+            cursor: pointer;
+            transition: all 0.2s;
+            backdrop-filter: blur(4px);
+        }
+        .icon-btn:active {
+            transform: scale(0.9);
+            background-color: rgba(255, 255, 255, 0.3);
+        }
+        .icon-btn.primary {
+            background-color: rgba(234, 179, 8, 0.2); /* 노란색 틴트 */
+            border-color: #eab308;
+            color: #eab308;
+        }
+    </style>
+</head>
+<body class="flex flex-col h-screen">
+
+    <!-- 상단 안내 (이미지 없을 때만 표시) -->
+    <div id="placeholder" class="absolute inset-0 flex flex-col items-center justify-center z-0 pointer-events-none">
+        <i class="ph ph-image text-6xl text-gray-500 mb-4"></i>
+        <p class="text-gray-400 text-lg">하단 버튼을 눌러 사진을 불러오세요</p>
+    </div>
+
+    <!-- 캔버스 영역 -->
+    <main id="canvas-container" class="flex-1 relative z-10">
+        <canvas id="app-canvas"></canvas>
+    </main>
+
+    <!-- 하단 컨트롤 바 -->
+    <footer class="h-[100px] bg-neutral-900 flex justify-center items-center gap-6 pb-safe border-t border-neutral-800 z-20 relative">
+        <!-- 파일 업로드용 숨김 input -->
+        <input type="file" id="image-upload" accept="image/*" class="hidden">
+        
+        <button id="btn-upload" class="icon-btn" title="사진 불러오기">
+            <i class="ph ph-image-square"></i>
+        </button>
+        
+        <button id="btn-reset" class="icon-btn" title="포인트 초기화">
+            <i class="ph ph-arrows-counter-clockwise"></i>
+        </button>
+        
+        <button id="btn-download" class="icon-btn primary" title="이미지 저장">
+            <i class="ph ph-download-simple"></i>
+        </button>
+    </footer>
+
+    <script>
+        const canvas = document.getElementById('app-canvas');
+        const ctx = canvas.getContext('2d');
+        const uploadBtn = document.getElementById('btn-upload');
+        const uploadInput = document.getElementById('image-upload');
+        const resetBtn = document.getElementById('btn-reset');
+        const downloadBtn = document.getElementById('btn-download');
+        const placeholder = document.getElementById('placeholder');
+
+        // 상태 변수
+        let currentImage = null;
+        let points = []; // [P1, Vertex, P2]
+        let draggingPointIndex = -1;
+        let pointRadius = 15; // 점의 기본 반지름
+
+        // 초기화 (기본 점 3개 세팅)
+        function initPoints() {
+            if (!currentImage) return;
+            const w = canvas.width;
+            const h = canvas.height;
+            // 화면 중앙에 V자 형태로 배치
+            points = [
+                { x: w * 0.3, y: h * 0.4 }, // 끝점 1
+                { x: w * 0.5, y: h * 0.6 }, // 중심점 (Vertex)
+                { x: w * 0.7, y: h * 0.7 }  // 끝점 2
+            ];
+            draw();
+        }
+
+        // 이미지 업로드 처리
+        uploadBtn.addEventListener('click', () => uploadInput.click());
+        uploadInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                const img = new Image();
+                img.onload = () => {
+                    currentImage = img;
+                    placeholder.style.display = 'none'; // 안내 문구 숨김
+                    
+                    // 캔버스 크기를 이미지 원본 비율에 맞게 설정하되, 최대 해상도 제한
+                    // 레티나 디스플레이 등에서 선명하게 보이도록 실제 픽셀 수를 넉넉히 잡음
+                    const maxDim = 1500; 
+                    let scale = 1;
+                    if (img.width > maxDim || img.height > maxDim) {
+                        scale = Math.min(maxDim / img.width, maxDim / img.height);
+                    }
+                    canvas.width = img.width * scale;
+                    canvas.height = img.height * scale;
+                    
+                    // 점 크기를 캔버스 크기에 비례하게 조절
+                    pointRadius = Math.max(15, canvas.width * 0.025);
+
+                    initPoints();
+                };
+                img.src = event.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+
+        // 리셋 버튼
+        resetBtn.addEventListener('click', () => {
+            if(currentImage) initPoints();
+        });
+
+        // 화면 그리기
+        function draw() {
+            if (!currentImage) return;
+
+            // 1. 이미지 그리기
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(currentImage, 0, 0, canvas.width, canvas.height);
+
+            // 점이 초기화되지 않았다면 중단
+            if (points.length !== 3) return;
+
+            const p1 = points[0];
+            const vertex = points[1];
+            const p2 = points[2];
+
+            // 2. 연결선 그리기
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(vertex.x, vertex.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.strokeStyle = 'rgba(200, 200, 200, 0.8)'; // 회색 반투명 선
+            ctx.lineWidth = Math.max(4, canvas.width * 0.008);
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.stroke();
+
+            // 3. 각도 계산
+            // Math.atan2는 x축 양의 방향으로부터의 각도를 반환 (-PI to PI)
+            let angle1 = Math.atan2(p1.y - vertex.y, p1.x - vertex.x);
+            let angle2 = Math.atan2(p2.y - vertex.y, p2.x - vertex.x);
+            
+            // 두 선 사이의 각도 차이
+            let diff = angle2 - angle1;
+            
+            // 항상 가장 작은 내각(<= 180도)을 기준으로 그리도록 정규화
+            while (diff <= -Math.PI) diff += Math.PI * 2;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            
+            const isCounterClockwise = diff < 0;
+            const absoluteAngleDeg = Math.abs(diff * 180 / Math.PI);
+
+            // 4. 각도 호(Arc) 그리기
+            const arcRadius = Math.max(40, canvas.width * 0.08); // 호의 반지름
+            ctx.beginPath();
+            ctx.arc(vertex.x, vertex.y, arcRadius, angle1, angle2, isCounterClockwise);
+            ctx.strokeStyle = '#eab308'; // 노란색 (스크린샷 참고)
+            ctx.lineWidth = Math.max(3, canvas.width * 0.005);
+            ctx.stroke();
+
+            // 5. 각도 텍스트 그리기
+            // 각도를 그릴 위치 (두 선의 중간 각도)
+            const midAngle = angle1 + diff / 2;
+            const textRadius = arcRadius + (canvas.width * 0.04); // 호보다 조금 더 바깥쪽
+            const textX = vertex.x + Math.cos(midAngle) * textRadius;
+            const textY = vertex.y + Math.sin(midAngle) * textRadius;
+
+            ctx.font = `bold ${Math.max(16, canvas.width * 0.035)}px sans-serif`;
+            const angleText = `${absoluteAngleDeg.toFixed(1)}°`; // 소수점 1자리까지
+            
+            // 텍스트 가독성을 위해 검은색 외곽선 추가
+            ctx.lineWidth = Math.max(3, canvas.width * 0.006);
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.6)';
+            ctx.strokeText(angleText, textX, textY);
+            
+            ctx.fillStyle = '#eab308';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(angleText, textX, textY);
+
+            // 6. 조작 점(Points) 그리기
+            points.forEach((p) => {
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, pointRadius, 0, Math.PI * 2);
+                ctx.fillStyle = 'white';
+                ctx.fill();
+                ctx.lineWidth = Math.max(2, canvas.width * 0.004);
+                ctx.strokeStyle = 'black';
+                ctx.stroke();
+            });
+        }
+
+        // 캔버스상의 좌표 구하기 (CSS 스케일링 고려)
+        function getPos(evt) {
+            const rect = canvas.getBoundingClientRect();
+            // 터치 이벤트 지원
+            const clientX = evt.touches ? evt.touches[0].clientX : evt.clientX;
+            const clientY = evt.touches ? evt.touches[0].clientY : evt.clientY;
+            
+            // 실제 캔버스 해상도와 화면에 보이는 크기의 비율 계산
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+
+            return {
+                x: (clientX - rect.left) * scaleX,
+                y: (clientY - rect.top) * scaleY
+            };
+        }
+
+        // 특정 좌표가 점 안에 있는지 확인 (터치를 쉽게 하려고 반경을 조금 더 넓게 잡음)
+        function getHitPointIndex(pos) {
+            const hitTolerance = pointRadius * 2.5; 
+            for (let i = 0; i < points.length; i++) {
+                const dx = points[i].x - pos.x;
+                const dy = points[i].y - pos.y;
+                if (Math.sqrt(dx * dx + dy * dy) <= hitTolerance) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        function handleStart(e) {
+            if (!currentImage) return;
+            const pos = getPos(e);
+            draggingPointIndex = getHitPointIndex(pos);
+        }
+
+        function handleMove(e) {
+            if (draggingPointIndex === -1) return;
+            e.preventDefault(); // 모바일 스크롤 방지
+            const pos = getPos(e);
+            
+            // 캔버스 밖으로 나가지 않도록 제한
+            pos.x = Math.max(pointRadius, Math.min(canvas.width - pointRadius, pos.x));
+            pos.y = Math.max(pointRadius, Math.min(canvas.height - pointRadius, pos.y));
+
+            points[draggingPointIndex] = pos;
+            draw();
+        }
+
+        function handleEnd() {
+            draggingPointIndex = -1;
+        }
+
+        // 마우스 이벤트
+        canvas.addEventListener('mousedown', handleStart);
+        window.addEventListener('mousemove', handleMove);
+        window.addEventListener('mouseup', handleEnd);
+
+        // 터치 이벤트
+        canvas.addEventListener('touchstart', handleStart, { passive: false });
+        window.addEventListener('touchmove', handleMove, { passive: false });
+        window.addEventListener('touchend', handleEnd);
+
+        // 이미지 다운로드 로직
+        downloadBtn.addEventListener('click', () => {
+            if (!currentImage) {
+                // 커스텀 알림 모달을 띄워도 되지만, 앱 구조를 심플하게 유지하기 위해
+                // 시각적인 피드백 버튼 애니메이션만 줍니다.
+                downloadBtn.style.backgroundColor = '#ef4444'; // 빨간색
+                setTimeout(() => downloadBtn.style.backgroundColor = '', 300);
+                return;
+            }
+            
+            // 현재 캔버스의 이미지를 데이터 URL로 변환 (고품질 JPEG)
+            const dataURL = canvas.toDataURL('image/jpeg', 0.9);
+            
+            // a 태그를 생성하여 다운로드 트리거
+            const link = document.createElement('a');
+            const dateStr = new Date().toISOString().slice(0,10).replace(/-/g, "");
+            link.download = `AngleMeasure_${dateStr}.jpg`;
+            link.href = dataURL;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            
+            // 성공 피드백
+            const originalColor = downloadBtn.style.color;
+            downloadBtn.style.color = '#22c55e'; // 초록색
+            setTimeout(() => downloadBtn.style.color = originalColor, 1000);
+        });
+
+        // 브라우저 리사이즈 시 캔버스 스케일링 재조정을 위해 화면 다시 그림
+        window.addEventListener('resize', () => {
+            if(currentImage) draw();
+        });
+    </script>
+</body>
+</html>
